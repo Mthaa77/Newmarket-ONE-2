@@ -1,0 +1,522 @@
+// Newmarket ONE — Carter Retail OS (concept demonstration schema)
+// SQLite adaptation of the proposed PostgreSQL domain model.
+// Money is stored as integer minor units (cents, ZAR). States are validated in the application layer.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Platform registry ----------
+
+model Organisation {
+  id        String     @id @default(cuid())
+  name      String
+  slug      String     @unique
+  createdAt DateTime   @default(now())
+  properties Property[]
+  retailers Retailer[]
+}
+
+model Property {
+  id         String   @id @default(cuid())
+  orgId      String
+  slug       String
+  name       String
+  brandName  String
+  timezone   String   @default("Africa/Johannesburg")
+  currency   String   @default("ZAR")
+  status     String   @default("ACTIVE")
+  createdAt  DateTime @default(now())
+  org        Organisation @relation(fields: [orgId], references: [id])
+  units               Unit[]
+  occupancies         Occupancy[]
+  tickets             Ticket[]
+  announcements       Announcement[]
+  campaigns           Campaign[]
+  exhibitionSpaces    ExhibitionSpace[]
+  exhibitionBookings  ExhibitionBooking[]
+  spaceBlackouts      SpaceBlackout[]
+  reportingPeriods    ReportingPeriod[]
+  certificates        ComplianceCertificate[]
+  incidents           IncidentReport[]
+  documents           DocumentRecord[]
+  memberships         Membership[]
+  contractors         Contractor[]
+
+  @@unique([orgId, slug])
+}
+
+model Unit {
+  id         String   @id @default(cuid())
+  propertyId String
+  unitCode   String
+  zone       String
+  areaSqm    Float
+  unitType   String // ANCHOR | INLINE | KIOSK | EXHIBITION_ZONE | COMMON_AREA
+  mapShapeId String
+  status     String   @default("ACTIVE")
+  createdAt  DateTime @default(now())
+  property   Property     @relation(fields: [propertyId], references: [id])
+  occupancies Occupancy[]
+  tickets    Ticket[]
+
+  @@unique([propertyId, unitCode])
+}
+
+model Retailer {
+  id           String   @id @default(cuid())
+  orgId        String
+  legalName    String
+  displayName  String
+  category     String
+  contactName  String
+  contactEmail String
+  contactPhone String
+  color        String
+  createdAt    DateTime @default(now())
+  org          Organisation @relation(fields: [orgId], references: [id])
+  occupancies  Occupancy[]
+}
+
+model Occupancy {
+  id                  String    @id @default(cuid())
+  propertyId          String
+  unitId              String
+  retailerId          String
+  activeFrom          DateTime
+  activeTo            DateTime?
+  tradingStatus       String    @default("TRADING") // TRADING | FIT_OUT | TEMP_CLOSED | VACANT
+  reportingObligation Boolean   @default(false)
+  createdAt           DateTime  @default(now())
+  property  Property @relation(fields: [propertyId], references: [id])
+  unit      Unit     @relation(fields: [unitId], references: [id])
+  retailer  Retailer @relation(fields: [retailerId], references: [id])
+  tickets             Ticket[]
+  memberships         Membership[]
+  noticeRecipients    AnnouncementRecipient[]
+  campaignInvitations CampaignInvitation[]
+  campaignSubmissions CampaignSubmission[]
+  expectedReturns     ExpectedReturn[]
+  salesReturns        SalesReturn[]
+  leaseRefs           LeaseRef[]
+  certificates        ComplianceCertificate[]
+}
+
+// ---------- Identity (demo identity adapter) ----------
+
+model User {
+  id          String   @id @default(cuid())
+  subject     String   @unique
+  displayName String
+  email       String   @unique
+  color       String   @default("#AD8551")
+  createdAt   DateTime @default(now())
+  memberships Membership[]
+  notifications Notification[]
+  reportedTickets Ticket[]
+}
+
+model Membership {
+  id          String    @id @default(cuid())
+  userId      String
+  orgId       String
+  propertyId  String?
+  occupancyId String?
+  role        String
+  active      Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id])
+  property  Property? @relation(fields: [propertyId], references: [id])
+  occupancy Occupancy? @relation(fields: [occupancyId], references: [id])
+}
+
+// ---------- Maintenance (M04) ----------
+
+model Contractor {
+  id           String   @id @default(cuid())
+  propertyId   String
+  company      String
+  contactEmail String
+  trades       String // JSON string array
+  status       String   @default("ACTIVE")
+  userId       String?
+  property     Property @relation(fields: [propertyId], references: [id])
+  workOrders   WorkOrder[]
+}
+
+model Ticket {
+  id                    String    @id @default(cuid())
+  propertyId            String
+  refCode               String    @unique
+  occupancyId           String?
+  unitId                String?
+  locationLabel         String
+  title                 String
+  description           String
+  category              String // PLUMBING | ELECTRICAL | HVAC | STRUCTURAL | CLEANING | SECURITY | SIGNAGE | OTHER
+  priority              String    @default("UNTRIAGED") // LOW | MEDIUM | HIGH | URGENT | UNTRIAGED
+  state                 String    @default("SUBMITTED") // SUBMITTED | TRIAGED | ASSIGNED | IN_PROGRESS | AWAITING_VERIFICATION | CLOSED | REOPENED | CANCELLED
+  slaDueAt              DateTime?
+  reporterUserId        String
+  reporter              User      @relation(fields: [reporterUserId], references: [id])
+  assignedTeam          String?
+  version               Int       @default(1)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  closedAt              DateTime?
+  property   Property   @relation(fields: [propertyId], references: [id])
+  occupancy  Occupancy? @relation(fields: [occupancyId], references: [id])
+  unit       Unit?      @relation(fields: [unitId], references: [id])
+  events     TicketEvent[]
+  workOrders WorkOrder[]
+}
+
+model TicketEvent {
+  id         String    @id @default(cuid())
+  ticketId   String
+  actorUserId String?
+  actorLabel String
+  kind       String // TRANSITION | COMMENT | ASSIGNMENT | PRIORITY | SLA
+  fromState  String?
+  toState    String?
+  note       String?
+  occurredAt DateTime  @default(now())
+  ticket     Ticket @relation(fields: [ticketId], references: [id])
+}
+
+model WorkOrder {
+  id             String    @id @default(cuid())
+  ticketId       String
+  contractorId   String
+  status         String    @default("ASSIGNED") // ASSIGNED | ACCEPTED | IN_PROGRESS | EVIDENCE_SUBMITTED | VERIFIED | REJECTED
+  assignedBy     String
+  assignedAt     DateTime  @default(now())
+  acceptedAt     DateTime?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  evidenceNote   String?
+  version        Int       @default(1)
+  ticket     Ticket     @relation(fields: [ticketId], references: [id])
+  contractor Contractor @relation(fields: [contractorId], references: [id])
+}
+
+// ---------- Communications (M05) ----------
+
+model Announcement {
+  id                    String    @id @default(cuid())
+  propertyId            String
+  refCode               String    @unique
+  version               Int       @default(1)
+  title                 String
+  body                  String
+  audienceType          String // ALL | CATEGORIES | OCCUPANCIES
+  audienceCategories    String? // JSON string array
+  audienceOccupancyIds  String? // JSON string array
+  requiresAck           Boolean   @default(false)
+  ackDeadline           DateTime?
+  status                String    @default("DRAFT") // DRAFT | SCHEDULED | PUBLISHED | ARCHIVED
+  publishAt             DateTime?
+  publishedAt           DateTime?
+  createdBy             String
+  createdAt             DateTime  @default(now())
+  property     Property                @relation(fields: [propertyId], references: [id])
+  recipients   AnnouncementRecipient[]
+}
+
+model AnnouncementRecipient {
+  id                 String    @id @default(cuid())
+  announcementId     String
+  announcementVersion Int      @default(1)
+  occupancyId        String
+  deliveredAt        DateTime  @default(now())
+  readAt             DateTime?
+  ackAt              DateTime?
+  announcement Announcement @relation(fields: [announcementId], references: [id])
+  occupancy    Occupancy    @relation(fields: [occupancyId], references: [id])
+
+  @@unique([announcementId, announcementVersion, occupancyId])
+}
+
+// ---------- Marketing (M06) ----------
+
+model Campaign {
+  id                    String   @id @default(cuid())
+  propertyId            String
+  refCode               String   @unique
+  name                  String
+  objectives            String
+  startsAt              DateTime
+  endsAt                DateTime
+  submissionDeadline    DateTime
+  eligibilityCategories String // JSON string array
+  channels              String // JSON string array
+  offerTerms            String?
+  state                 String   @default("DRAFT") // DRAFT | OPEN | REVIEW | READY | PUBLISHED | COMPLETED | CANCELLED
+  createdBy             String
+  createdAt             DateTime @default(now())
+  property     Property              @relation(fields: [propertyId], references: [id])
+  invitations  CampaignInvitation[]
+  submissions  CampaignSubmission[]
+}
+
+model CampaignInvitation {
+  id          String    @id @default(cuid())
+  campaignId  String
+  occupancyId String
+  state       String    @default("INVITED") // INVITED | ACCEPTED | DECLINED
+  invitedAt   DateTime  @default(now())
+  respondedAt DateTime?
+  campaign  Campaign  @relation(fields: [campaignId], references: [id])
+  occupancy Occupancy @relation(fields: [occupancyId], references: [id])
+
+  @@unique([campaignId, occupancyId])
+}
+
+model CampaignSubmission {
+  id             String   @id @default(cuid())
+  campaignId     String
+  occupancyId    String
+  state          String   @default("DRAFT") // DRAFT | SUBMITTED | CHANGES_REQUESTED | RESUBMITTED | APPROVED | REJECTED
+  latestRevision Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  campaign  Campaign  @relation(fields: [campaignId], references: [id])
+  occupancy Occupancy @relation(fields: [occupancyId], references: [id])
+  revisions SubmissionRevision[]
+}
+
+model SubmissionRevision {
+  id                String    @id @default(cuid())
+  submissionId      String
+  version           Int
+  offerTitle        String
+  offerDetails      String
+  assetName         String?
+  assetKind         String? // ARTWORK | OFFER | PHOTO
+  consent           Boolean   @default(false)
+  status            String    @default("DRAFT") // DRAFT | SUBMITTED | CHANGES_REQUESTED | RESUBMITTED | APPROVED | REJECTED
+  reviewerNote      String?
+  reviewedBy        String?
+  reviewedAt        DateTime?
+  submittedAt       DateTime  @default(now())
+  submission CampaignSubmission @relation(fields: [submissionId], references: [id])
+}
+
+// ---------- Exhibitions (M07) ----------
+
+model ExhibitionSpace {
+  id           String   @id @default(cuid())
+  propertyId   String
+  name         String
+  mapShapeId   String
+  widthM       Float
+  depthM       Float
+  permittedUse String
+  rateNote     String
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  property Property          @relation(fields: [propertyId], references: [id])
+  blackouts SpaceBlackout[]   @relation("Blackouts")
+  bookings ExhibitionBooking[]
+}
+
+model ExhibitionBooking {
+  id            String    @id @default(cuid())
+  spaceId       String
+  propertyId    String
+  refCode       String    @unique
+  startsAt      DateTime
+  endsAt        DateTime
+  applicantName String
+  applicantEmail String
+  activity      String
+  status        String    @default("REQUESTED") // REQUESTED | PROVISIONAL_HOLD | APPROVED | CONFIRMED | COMPLETED | REJECTED | CANCELLED | EXPIRED
+  quoteRef      String?
+  holdUntil     DateTime?
+  version       Int       @default(1)
+  createdBy     String
+  createdAt     DateTime  @default(now())
+  space    ExhibitionSpace @relation(fields: [spaceId], references: [id])
+  property Property        @relation(fields: [propertyId], references: [id])
+}
+
+model SpaceBlackout {
+  id         String   @id @default(cuid())
+  propertyId String
+  spaceId    String?
+  startsAt   DateTime
+  endsAt     DateTime
+  reason     String
+  active     Boolean  @default(true)
+  property Property  @relation(fields: [propertyId], references: [id])
+  space    ExhibitionSpace? @relation("Blackouts", fields: [spaceId], references: [id])
+}
+
+// ---------- Reporting (M08) ----------
+
+model ReportingPeriod {
+  id         String   @id @default(cuid())
+  propertyId String
+  year       Int
+  month      Int
+  label      String
+  deadline   DateTime
+  state      String   @default("OPEN") // DRAFT | OPEN | CLOSED | REOPENED
+  openedBy   String
+  createdAt  DateTime @default(now())
+  property Property        @relation(fields: [propertyId], references: [id])
+  expectedReturns ExpectedReturn[]
+  salesReturns    SalesReturn[]
+
+  @@unique([propertyId, year, month])
+}
+
+model ExpectedReturn {
+  id          String   @id @default(cuid())
+  periodId    String
+  occupancyId String
+  basis       String   @default("CONTRACTUAL")
+  period ReportingPeriod @relation(fields: [periodId], references: [id])
+  occupancy Occupancy  @relation(fields: [occupancyId], references: [id])
+  salesReturn SalesReturn?
+
+  @@unique([periodId, occupancyId])
+}
+
+model SalesReturn {
+  id                 String   @id @default(cuid())
+  expectedReturnId   String   @unique
+  periodId           String
+  occupancyId        String
+  state              String   @default("MISSING") // MISSING | DRAFT | SUBMITTED | CHANGES_REQUESTED | RESUBMITTED | APPROVED | REJECTED
+  approvedVersionId  String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  expectedReturn ExpectedReturn @relation(fields: [expectedReturnId], references: [id])
+  period    ReportingPeriod @relation(fields: [periodId], references: [id])
+  occupancy Occupancy       @relation(fields: [occupancyId], references: [id])
+  versions  SalesReturnVersion[]
+}
+
+model SalesReturnVersion {
+  id              String    @id @default(cuid())
+  salesReturnId   String
+  version         Int
+  amountCents     BigInt
+  vatBasis        String    @default("EXCL_VAT")
+  status          String    @default("DRAFT") // DRAFT | SUBMITTED | CHANGES_REQUESTED | RESUBMITTED | APPROVED | REJECTED
+  submittedBy     String
+  submittedAt     DateTime  @default(now())
+  reviewerUserId  String?
+  reviewNote      String?
+  reviewedAt      DateTime?
+  salesReturn SalesReturn @relation(fields: [salesReturnId], references: [id])
+}
+
+// ---------- Leasing & compliance (M09) ----------
+
+model LeaseRef {
+  id                 String    @id @default(cuid())
+  occupancyId        String
+  systemName         String
+  externalRef        String
+  leaseExpiry        DateTime
+  renewalMilestone   DateTime?
+  fitOutStatus       String    @default("COMPLETE")
+  status             String    @default("ACTIVE")
+  updatedAt          DateTime  @updatedAt
+  occupancy Occupancy @relation(fields: [occupancyId], references: [id])
+}
+
+model ComplianceCertificate {
+  id           String   @id @default(cuid())
+  propertyId   String
+  occupancyId  String?
+  docType      String
+  holder       String
+  effectiveDate DateTime
+  expiryDate   DateTime
+  status       String   @default("VALID") // VALID | EXPIRING | EXPIRED | PENDING_REVIEW | REJECTED
+  version      Int      @default(1)
+  reviewerNote String?
+  updatedBy    String
+  createdAt    DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  property  Property   @relation(fields: [propertyId], references: [id])
+  occupancy Occupancy? @relation(fields: [occupancyId], references: [id])
+}
+
+// ---------- Security (M10) ----------
+
+model IncidentReport {
+  id             String    @id @default(cuid())
+  propertyId     String
+  refCode        String    @unique
+  category       String // LOST_PROPERTY | INCIDENT | ACCESS_REQUEST | OPERATIONAL
+  severity       String    @default("LOW") // LOW | MEDIUM | HIGH
+  location       String
+  summary        String
+  restrictedNote String?
+  status         String    @default("OPEN") // OPEN | ESCALATED | RESOLVED | CLOSED
+  assignedRole   String
+  reportedBy     String
+  occurredAt     DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  closedAt       DateTime?
+  property Property @relation(fields: [propertyId], references: [id])
+}
+
+// ---------- Documents (M11) ----------
+
+model DocumentRecord {
+  id              String   @id @default(cuid())
+  propertyId      String
+  associatedType  String // TICKET | CAMPAIGN | OCCUPANCY | COMPLIANCE | GENERAL
+  associatedId    String?
+  name            String
+  kind            String // PDF | IMAGE | DOC
+  sizeKb          Int
+  version         Int      @default(1)
+  scanStatus      String   @default("CLEAN") // PENDING_UPLOAD | QUARANTINED | CLEAN | REJECTED | ARCHIVED
+  visibilityRoles String // JSON string array
+  uploadedBy      String
+  createdAt       DateTime @default(now())
+  property Property @relation(fields: [propertyId], references: [id])
+}
+
+// ---------- Platform services ----------
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  body      String
+  kind      String
+  entityRef String?
+  state     String   @default("UNREAD") // UNREAD | READ
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id])
+}
+
+model AuditEvent {
+  id           String   @id @default(cuid())
+  actorUserId  String?
+  actorLabel   String
+  orgId        String?
+  propertyId   String?
+  action       String
+  resourceType String
+  resourceId   String?
+  summary      String
+  createdAt    DateTime @default(now())
+}
+
+model Setting {
+  key   String @id
+  value String
+}
